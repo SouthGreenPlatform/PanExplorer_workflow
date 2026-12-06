@@ -1,0 +1,353 @@
+import glob
+import os
+import re
+import shlex
+import shutil
+import subprocess
+
+import yaml
+configfile: "config.yaml"
+
+#########################################################################################
+# Same workflow as Snakefile_wget_pggb_heatmap_upset_COG, but the genomes can also be
+# given as GFF3 files that embed their sequences (##FASTA section), with the key
+# "input_gffs" of config.yaml:
+#
+#   input_gffs:                          # list of paths: sample name = file name
+#     - data/strainA.gff3                #   without .gff/.gff3/.gz ("strainA")
+#     - data/strainB.gff3.gz
+#
+#   input_gffs:                          # or one entry per sample:
+#     strainA:
+#       gff: data/strainA.gff3
+#       name: "Xanthomonas oryzae pv. oryzae PXO83"   # optional, organism/strain name
+#       fasta: data/strainA.fasta                     # optional, if no ##FASTA section
+#
+# Each GFF3 is converted into a GenBank file (Python/gff2genbank.py), then the genomes
+# are prepared by Perl/get_data.pl exactly as GenBank input files: all the following steps
+# are unchanged. "ids" and "input_genbanks" can still be used in the same config.yaml.
+#########################################################################################
+
+SAMPLES = []
+INPUT_GENBANKS = []
+GFF_INPUTS = {}
+
+with open("config.yaml", "r") as yaml_file:
+    genome_data = yaml.safe_load(yaml_file) or {}
+
+if genome_data.get("ids"):
+    for id in genome_data["ids"]:
+        SAMPLES.append(id)
+
+if genome_data.get("input_genbanks"):
+    for gb_path in genome_data["input_genbanks"]:
+        cmd = "grep 'ACCESSION' "+gb_path
+        returned_value = subprocess.getoutput(cmd)
+        words = returned_value.split()
+        name = words[1]
+        words = gb_path.split("/")
+        genbank_file_name = words[-1]
+        x = genbank_file_name.replace(".", "_")
+        cmd = "sed -i 's/ACCESSION   "+name+"/ACCESSION   "+x+"/g' "+gb_path
+        subprocess.getoutput(cmd)
+
+        cmd_locus = "grep 'LOCUS' "+gb_path
+        returned_value = subprocess.getoutput(cmd_locus)
+        words_locus = returned_value.split()
+        name_locus = words_locus[1]
+        cmd = "sed -i 's/LOCUS       "+name_locus+"/LOCUS       "+x+"/' "+gb_path
+        subprocess.getoutput(cmd)
+
+        cmd = "grep 'ACCESSION' "+gb_path
+        returned_value = subprocess.getoutput(cmd)
+        words = returned_value.split()
+        SAMPLES.append(words[1])
+        INPUT_GENBANKS.append(gb_path)
+
+
+def gff_sample_name(path):
+    name = os.path.basename(path)
+    name = re.sub(r"\.gz$", "", name)
+    name = re.sub(r"\.(gff3|gff)$", "", name, flags=re.I)
+    return re.sub(r"[^A-Za-z0-9_\-]", "_", name)
+
+
+gff_entries = genome_data.get("input_gffs") or []
+if isinstance(gff_entries, dict):
+    gff_entries = [dict(value, sample=key) if isinstance(value, dict) else {"gff": value, "sample": key}
+                   for key, value in gff_entries.items()]
+for entry in gff_entries:
+    if not isinstance(entry, dict):
+        entry = {"gff": entry}
+    if not entry.get("gff"):
+        raise ValueError("input_gffs: each entry needs a 'gff' path (%s)" % entry)
+    sample = re.sub(r"[^A-Za-z0-9_\-]", "_", str(entry.get("sample") or gff_sample_name(entry["gff"])))
+    if not os.path.exists(entry["gff"]):
+        raise ValueError("input_gffs: file not found: %s" % entry["gff"])
+    GFF_INPUTS[sample] = {"gff": entry["gff"], "name": str(entry.get("name", "")), "fasta": str(entry.get("fasta", ""))}
+    SAMPLES.append(sample)
+
+duplicates = sorted({s for s in SAMPLES if SAMPLES.count(s) > 1})
+if duplicates:
+    raise ValueError("Several input genomes have the same name: %s" % ", ".join(duplicates))
+if not SAMPLES:
+    raise ValueError("No genome in config.yaml (ids, input_genbanks or input_gffs)")
+
+GFF_SAMPLES = list(GFF_INPUTS.keys())
+
+
+rule final:
+ input:
+  "outputs/GCskew.txt",
+  "outputs/pggb_out/all_genomes.fa.smooth.final.gfa",
+  "outputs/pav_matrix.tsv",
+  "outputs/cog_output.txt",
+  "outputs/rarefaction_curves.txt",
+  "outputs/fastani.out",
+  "outputs/vntr_matrix.tsv"
+
+rule gff2genbank:
+    input:
+        lambda wildcards: GFF_INPUTS[wildcards.gff_sample]["gff"]
+    output:
+        "outputs/gff2genbank/{gff_sample}.gb"
+    wildcard_constraints:
+        gff_sample="|".join(re.escape(s) for s in GFF_SAMPLES) if GFF_SAMPLES else "^$"
+    params:
+        name=lambda wildcards: shlex.quote(GFF_INPUTS[wildcards.gff_sample]["name"]),
+        fasta=lambda wildcards: ("--fasta " + shlex.quote(GFF_INPUTS[wildcards.gff_sample]["fasta"])) if GFF_INPUTS[wildcards.gff_sample]["fasta"] else "",
+    shell:
+        """
+        python3 $PANEX_PATH/Python/gff2genbank.py -i {input} -o {output} -s {wildcards.gff_sample} -n {params.name} {params.fasta}
+        """
+
+rule list_inputs:
+    input:
+        config="config.yaml",
+        gbs=expand("outputs/gff2genbank/{gff_sample}.gb", gff_sample=GFF_SAMPLES)
+    output:
+        "outputs/gff2genbank/inputs.yaml"
+    run:
+        # same input file as config.yaml for get_data.pl, the GFF3 being replaced by their GenBank conversion
+        inputs = {}
+        if genome_data.get("ids"):
+            inputs["ids"] = list(genome_data["ids"])
+        genbanks = INPUT_GENBANKS + list(input.gbs)
+        if genbanks:
+            inputs["input_genbanks"] = genbanks
+        with open(output[0], "w") as out:
+            yaml.safe_dump(inputs, out, default_flow_style=False)
+
+rule ncbi_datasets:
+    input:
+        "outputs/gff2genbank/inputs.yaml"
+    output:
+        expand("outputs/genomes/{sample}.fasta", sample=SAMPLES),
+        expand("outputs/genomes/{sample}.gb", sample=SAMPLES),
+        expand("outputs/genomes/{sample}.prt", sample=SAMPLES),
+        expand("outputs/genomes/{sample}.nuc", sample=SAMPLES),
+        genomes="outputs/genomes/genomes.txt",
+        strains="outputs/genomes/strains.txt"
+    shell:
+        """
+        perl $PANEX_PATH/Perl/get_data.pl {input} outputs/genomes
+        """
+
+
+rule gcskew:
+    input:
+        "outputs/genomes/{sample}.fasta" 
+    output:
+        "outputs/genomes/{sample}.fasta.gcskew.txt"
+    shell:
+        """
+        python3 $PANEX_PATH/SkewIT/src/gcskew.py -i {input} -o {input}.gcskew.txt -k 1000 -w 1000
+        """ 
+
+rule concat_gcskew:
+    input:
+        expand("outputs/genomes/{sample}.fasta.gcskew.txt", sample=SAMPLES)
+    output:
+        out2="outputs/GCskew.txt"
+    shell:
+        """
+         cat {input} >>{output.out2}
+        """
+
+rule genbank2gff3:
+    input:
+        "outputs/genomes/{sample}.gb"
+    output:
+        gff1="outputs/genomes/{sample}.gb.gff",
+    shell:
+        """
+        perl $PANEX_PATH/Perl/bp_genbank2gff3.pl -o outputs/genomes {input}
+        """
+
+rule pggb:
+    input:
+        expand("outputs/genomes/{sample}.fasta", sample=SAMPLES),
+        expand("outputs/genomes/{sample}.gb.gff", sample=SAMPLES),
+    output:
+        gfa="outputs/pggb_out/all_genomes.fa.smooth.final.gfa",
+        png1="outputs/pggb_out/all_genomes.fa.lay.draw.png",
+        png2="outputs/pggb_out/all_genomes.fa.og.viz_multiqc.png",
+        vcf="outputs/all_genomes.vcf",
+    params:
+        # PGGB options, configurable in config.yaml (pggb_params)
+        pggb=config.get("pggb_params", "-p 80 -k 15 -s 3000"),
+    shell:
+        """
+        samtools faidx outputs/genomes/all_genomes.fa
+        reference=$(head -1 outputs/genomes/strains.txt | awk '{{print $2}}')
+        pggb -i outputs/genomes/all_genomes.fa -o outputs/pggb_out -V $reference -m -M {params.pggb}
+        mv outputs/pggb_out/all_genomes.*smooth.final.gfa {output.gfa}
+        mv outputs/pggb_out/all_genomes.*lay.draw.png {output.png1}
+        mv outputs/pggb_out/all_genomes.fa.*.og.viz_multiqc.png {output.png2}
+        perl $PANEX_PATH/Perl/makeVCFdiploid.pl outputs/pggb_out/all_genomes.*vcf {output.vcf} $reference
+        """
+
+rule odgi:
+    input:
+        gfa="outputs/pggb_out/all_genomes.fa.smooth.final.gfa",
+    output:
+        og="outputs/pggb_out/all_genomes.fa.smooth.final.gfa.og",
+        distance="outputs/pggb_out/all_genomes.fa.smooth.final.gfa.og.distance",
+    shell:
+        """
+        odgi build -g {input} -o {output.og} 
+        odgi similarity -i {output.og} -d >{output.distance}
+        """
+
+
+rule create_gene_paths:
+    input:
+        gff="outputs/genomes/{sample}.gb.gff",
+        gfa="outputs/pggb_out/all_genomes.fa.smooth.final.gfa",
+        strains="outputs/genomes/strains.txt",
+    output:
+        basename="outputs/genomes/{sample}.gene_segments",
+        gene_length="outputs/genomes/{sample}.gene_segments.gene_length.txt",
+        bed="outputs/genomes/{sample}.gene_segments.bed",
+    shell:
+        """
+        # PanSN prefix of this genome in the graph (strain name, column 2 of strains.txt): genes are only
+        # projected on the paths of their own genome, even if several genomes have the same contig names
+        prefix=$(awk -F'\t' -v s="{wildcards.sample}" '$1==s{{print $2; exit}}' {input.strains})
+        perl $PANEX_PATH/Perl/CreateGenePathsFromGFA.pl {input.gfa} {input.gff} {output.basename} "$prefix"
+        """
+
+rule bedtools_intersect:
+    input:
+        strains="outputs/genomes/strains.txt",
+        bedfiles=expand("outputs/genomes/{sample}.gene_segments.bed", sample=SAMPLES)
+    params:
+        identity=config['identity']
+    output:
+        "outputs/pav_matrix.tsv",
+    shell:
+        """
+        perl $PANEX_PATH/Perl/GeneratePAVfromBed.pl {input.strains} outputs/genomes {output} 20
+        cp outputs/pav_matrix.tsv outputs/pav_matrix.tsv.bkp
+        """
+
+rule trf:
+    input:
+        fasta="outputs/genomes/{sample}.fasta",
+        gff="outputs/genomes/{sample}.gb.gff",
+    output:
+        out="outputs/trf_bed/{sample}.fasta.trf.txt",
+        outbed="outputs/trf_bed/{sample}.fasta.trf.bed",
+        log="outputs/trf_bed/{sample}.fasta.trf.log",
+    shell:
+        """
+        trf {input.fasta} 2 3 5 80 20 50 12 -h -f 2>{output.log} 1>{output.out}
+        mv {wildcards.sample}.fasta.2.3.5.80.20.50.12.dat {output.out}
+        perl $PANEX_PATH/Perl/Trf2Bed.pl {output.out} {output.outbed}
+        """
+
+rule create_VNTR_paths:
+    input:
+        bed="outputs/trf_bed/{sample}.fasta.trf.bed",
+        gfa="outputs/pggb_out/all_genomes.fa.smooth.final.gfa",
+    output:
+        basename="outputs/trf/{sample}.vntr_segments",
+        bed="outputs/trf/{sample}.vntr_segments.bed",
+    shell:
+        """
+        perl $PANEX_PATH/Perl/TransferBedOnGFAGraph.pl {input.gfa} {input.bed} {output.basename}
+        """
+
+rule bedtools_intersect_vntr:
+    input:
+        strains="outputs/genomes/strains.txt",
+        bedfiles=expand("outputs/trf/{sample}.vntr_segments.bed", sample=SAMPLES)
+    params:
+        identity=config['identity']
+    output:
+        "outputs/vntr_matrix.tsv"
+    shell:
+        """
+        perl $PANEX_PATH/Perl/GeneratePAVfromBed3.pl {input.strains} outputs/trf {output}.tmp 1
+        perl $PANEX_PATH/Perl/ConvertVntrMatrix.pl {output}.tmp {output} {input.strains} outputs/trf_bed outputs/genomes 
+        cp -rf outputs/vntr_matrix.tsv outputs/heatmap.svg.heatmap_plotly.html
+        """
+
+rule cog:
+    input:
+        pav="outputs/pav_matrix.tsv"
+    output:
+        cog="outputs/cog_output.txt",
+        keggofclusters="outputs/kegg_of_clusters.txt",
+        cogstat2="outputs/cog_stats2.txt",
+        cogofclusters="outputs/cog_of_clusters.txt",
+        productofclusters="outputs/products_of_clusters.txt"
+    shell:
+        """
+        perl $PANEX_PATH/Perl/GetCogOfCluster.pl {input} outputs/genomes {output.cog} {output.keggofclusters} {output.cogstat2} {output.cogofclusters} {output.productofclusters} outputs/genomes/strains.txt
+        """
+
+rule heatmap_upset:
+    input:
+        pav="outputs/pav_matrix.tsv"
+    output:
+        heatmap="outputs/heatmap.svg.gz",
+        html="outputs/heatmap.svg.heatmap_plotly.html",
+        upsetr="outputs/upsetr.svg",
+        binpav="outputs/heatmap.svg.pangenes_01matrix.txt"
+    shell:
+        """
+        perl $PANEX_PATH/Perl/GenerateHeatmapFromPAV.pl {input.pav} outputs/heatmap.svg
+        mv outputs/heatmap.svg.upsetr.svg {output.upsetr}
+        """
+
+rule micropan:
+    input:
+        binpav="outputs/heatmap.svg.pangenes_01matrix.txt"
+    output:
+        txt="outputs/rarefaction_curves.txt",
+        pdf="outputs/rarefaction_curves.pdf",
+        svg="outputs/rarefaction_curves.svg",
+        heaps="outputs/heaps.tsv"
+    shell:
+        """
+        Rscript $PANEX_PATH/R/micropan_rarefaction.R -f {input.binpav} -p {output.pdf} -a {output.heaps} -o {output.txt}
+        pdf2svg {output.pdf} {output.svg}
+        """
+
+rule fastani:
+    input:
+        "outputs/genomes/genomes.txt"
+    output:
+        out="outputs/fastani.out",
+        matrix="outputs/fastani.out.matrix",
+        completematrix="outputs/fastani.out.matrix.complete",
+        pdf="outputs/fastani.out.pdf",
+        svg="outputs/fastani.out.svg"
+    shell:
+        """
+        fastANI --rl {input} --ql {input} -o {output.out} -t 4 --matrix
+        perl $PANEX_PATH/Perl/convertANI.pl {output.matrix} outputs/genomes/genomes2.txt >{output.completematrix}
+        Rscript $PANEX_PATH/R/heatmap_ani.R -f {output.completematrix} -o {output.pdf}
+        pdf2svg {output.pdf} {output.svg}
+        """
