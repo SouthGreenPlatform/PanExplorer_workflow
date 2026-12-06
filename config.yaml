@@ -15,6 +15,18 @@ input_genbanks:
   - data/GCA_001746615.1.gb
   - data/GCA_003382895.1.gb
 
+# GFF3 files including the genome sequences (##FASTA section), used instead of genbank files
+# Only applied when using the workflows Snakefile_gff_panacota_heatmap_upset_COG
+# and Snakefile_gff_pggb_heatmap_upset_COG (prokaryotes)
+#input_gffs:
+#  - data/strainA.gff3
+#  - data/strainB.gff3.gz
+# or, to give the organism/strain name (otherwise taken from the FASTA header or the GFF):
+#input_gffs:
+#  strainA:
+#    gff: data/strainA.gff3
+#    name: "Xanthomonas oryzae pv. oryzae PXO83"
+
 # Input genomes as fasta and annotation files in GFF format
 # Only applied when using Orthofinder or PGGB workflows, starting from fasta and GFF
 # To be used preferentially for eukaryotes

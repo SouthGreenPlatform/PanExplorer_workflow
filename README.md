@@ -84,6 +84,12 @@ input_genbanks:
   - data/GCA_001746615.1.gb
   - data/GCA_003382895.1.gb
 
+# Path of GFF3 files including the sequences (##FASTA section), instead of genbank files
+# Only applied when using the PanACoTA or PGGB workflows starting from GFF (Snakefile_gff_*)
+input_gffs:
+  - data/strainA.gff3
+  - data/strainB.gff3
+
 # Input genomes as fasta and annotation files in GFF format
 # Only applied when using Orthofinder or PGGB workflows, starting from fasta and GFF
 # To be used preferentially for eukaryotes
@@ -135,6 +141,40 @@ Creating a pangenome graph using PanGenomeGraph Builder (PGGB) and derived pange
 
 ```
 singularity exec panexplorer_workflow_v2.sif snakemake --cores 1 -s $PANEX_PATH/Snakemake_files/Snakefile_wget_pggb_heatmap_upset_COG
+```
+
+**For prokaryotes, starting from GFF3 files including the sequences**
+
+The genomes can be given as GFF3 files that embed their sequences in a `##FASTA` section (Prokka, Bakta, NCBI...), with the key `input_gffs` of config.yaml, instead of genbank files:
+
+```
+input_gffs:
+  - data/strainA.gff3
+  - data/strainB.gff3.gz
+```
+
+The sample name is the file name without `.gff`/`.gff3`/`.gz`. The organism/strain name is taken from the description of the first FASTA sequence (NCBI-like headers), otherwise from the `strain`/`isolate` attributes of the GFF `region` line, otherwise the sample name. It can be given explicitly (and a separate FASTA file if the GFF has no `##FASTA` section):
+
+```
+input_gffs:
+  strainA:
+    gff: data/strainA.gff3
+    name: "Xanthomonas oryzae pv. oryzae PXO83"
+    fasta: data/strainA.fasta   # optional
+```
+
+Each GFF3 is converted into a genbank file (`Python/gff2genbank.py`: CDS translated with the genetic code 11 or the `transl_table` attribute, pseudogenes excluded, COG/KEGG identifiers of the attributes kept for the COG step), then all the following steps are identical to the genbank workflows. `ids` and `input_genbanks` can be used in the same config.yaml.
+
+Creating a pangenome using PanACoTA from GFF3 files
+
+```
+singularity exec panexplorer_workflow_v2.sif snakemake --cores 1 -s $PANEX_PATH/Snakemake_files/Snakefile_gff_panacota_heatmap_upset_COG
+```
+
+Creating a pangenome graph using PGGB from GFF3 files
+
+```
+singularity exec panexplorer_workflow_v2.sif snakemake --cores 1 -s $PANEX_PATH/Snakemake_files/Snakefile_gff_pggb_heatmap_upset_COG
 ```
 
 **For eukaryotes**
