@@ -1,3 +1,4 @@
+import json
 import glob
 import os
 import re
@@ -95,6 +96,20 @@ if not SAMPLES:
 
 GFF_SAMPLES = list(GFF_INPUTS.keys())
 
+#########################################################################################
+# Presence/absence of genomic elements other than genes (defense systems, prophages, TAL
+# effectors...), by overlap in the pangenome graph, like the genes. The elements are read in
+# the GenBank files (misc_feature written by Python/gff2genbank.py from complementary GFF
+# annotations, or any other feature). Categories: key "feature_pav" of config.yaml
+# (see README); default: DefenseFinder systems and genes. "feature_pav: {}" disables it.
+#########################################################################################
+FEATURE_CATEGORIES = config.get("feature_pav", {
+    "defense_systems": {"type": "[Dd]efense.system", "source": "DefenseFinder", "label": "subtype"},
+    "defense_genes": {"type": "^gene$", "source": "DefenseFinder", "label": "gene_name"},
+}) or {}
+FEATURE_CATEGORY_REGEX = "|".join(re.escape(c) for c in FEATURE_CATEGORIES) if FEATURE_CATEGORIES else "^$"
+FEATURE_OUTPUTS = expand("outputs/features/{cat}_pav_matrix.tsv", cat=FEATURE_CATEGORIES)
+
 
 rule final:
  input:
@@ -104,7 +119,8 @@ rule final:
   "outputs/cog_output.txt",
   "outputs/rarefaction_curves.txt",
   "outputs/fastani.out",
-  "outputs/vntr_matrix.tsv"
+  "outputs/vntr_matrix.tsv",
+  FEATURE_OUTPUTS
 
 rule gff2genbank:
     input:
@@ -351,3 +367,54 @@ rule fastani:
         Rscript $PANEX_PATH/R/heatmap_ani.R -f {output.completematrix} -o {output.pdf}
         pdf2svg {output.pdf} {output.svg}
         """
+
+if FEATURE_CATEGORIES:
+    rule extract_feature_elements:
+        input:
+            "outputs/genomes/{sample}.gb"
+        output:
+            gff=expand("outputs/features/{cat}/{{sample}}.gff", cat=FEATURE_CATEGORIES),
+            tsv=expand("outputs/features/{cat}/{{sample}}.tsv", cat=FEATURE_CATEGORIES),
+        params:
+            categories=shlex.quote(json.dumps(FEATURE_CATEGORIES))
+        shell:
+            """
+            python3 $PANEX_PATH/Python/extract_feature_elements.py --gb {input} --sample {wildcards.sample} --outdir outputs/features --categories {params.categories}
+            """
+
+    rule feature_paths:
+        input:
+            gff="outputs/features/{cat}/{sample}.gff",
+            gfa="outputs/pggb_out/all_genomes.fa.smooth.final.gfa",
+            strains="outputs/genomes/strains.txt",
+        output:
+            bed="outputs/features/{cat}/{sample}.gene_segments.bed",
+        wildcard_constraints:
+            cat=FEATURE_CATEGORY_REGEX
+        shell:
+            """
+            # same projection as the genes (rule create_gene_paths), on the paths of this genome only
+            prefix=$(awk -F'\t' -v s="{wildcards.sample}" '$1==s{{print $2; exit}}' {input.strains})
+            perl $PANEX_PATH/Perl/CreateGenePathsFromGFA.pl {input.gfa} {input.gff} outputs/features/{wildcards.cat}/{wildcards.sample}.gene_segments "$prefix"
+            """
+
+    rule feature_pav:
+        input:
+            strains="outputs/genomes/strains.txt",
+            beds=expand("outputs/features/{{cat}}/{sample}.gene_segments.bed", sample=SAMPLES),
+            tsvs=expand("outputs/features/{{cat}}/{sample}.tsv", sample=SAMPLES),
+        output:
+            clusters="outputs/features/{cat}/pav_clusters.txt",
+            pav="outputs/features/{cat}_pav_matrix.tsv",
+            binary="outputs/features/{cat}_pav_01matrix.tsv",
+            counts="outputs/features/{cat}_counts.tsv",
+        wildcard_constraints:
+            cat=FEATURE_CATEGORY_REGEX
+        params:
+            # minimal overlap (% of the length of both elements) to group two elements, as for the genes (20)
+            min_overlap=lambda wildcards: (FEATURE_CATEGORIES[wildcards.cat] or {}).get("min_overlap", 20)
+        shell:
+            """
+            perl $PANEX_PATH/Perl/GeneratePAVfromBed.pl {input.strains} outputs/features/{wildcards.cat} {output.clusters} {params.min_overlap}
+            python3 $PANEX_PATH/Python/annotate_feature_matrix.py --pav {output.clusters} --elements outputs/features/{wildcards.cat} --strains {input.strains} --out {output.pav} --binary {output.binary} --counts {output.counts}
+            """
