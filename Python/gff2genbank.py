@@ -109,43 +109,77 @@ def read_fasta_lines(lines, seqs, descriptions=None):
         seqs[current] = "".join(chunks)
 
 
+def parse_coordinate(value):
+    """GFF coordinate, possibly with a partial marker ('<1', '>360531')."""
+    value = value.strip()
+    partial = value[:1] in ("<", ">")
+    return int(value.lstrip("<>")), partial
+
+
 def read_gff(path):
-    """Returns (features, seqs, descriptions, regions, comments). features: list of dicts."""
+    """Returns (features, seqs, descriptions, regions, comments). features: list of dicts.
+
+    Also accepts the concatenation of several GFF3 files, each with its own header and
+    ##FASTA section: after a ##FASTA section, a new GFF header (##gff-version,
+    ##sequence-region...) or a feature line (9 tab-separated columns) switches back to
+    the annotation part."""
     features = []
     seqs = OrderedDict()
     descriptions = {}
     regions = {}
     comments = []
+    fasta_blocks = []  # one list of lines per ##FASTA section
     with open_text(path) as fh:
         in_fasta = False
-        fasta_lines = []
         for line in fh:
-            if in_fasta:
-                fasta_lines.append(line)
+            if not line.strip():
                 continue
             if line.startswith("##FASTA"):
                 in_fasta = True
+                fasta_blocks.append([])
                 continue
+            if in_fasta:
+                if line.startswith(">") or (len(line.split()) == 1 and not line.startswith("#")):
+                    fasta_blocks[-1].append(line)
+                    continue
+                in_fasta = False  # next concatenated GFF file
             if line.startswith(">"):  # FASTA without the ##FASTA directive
                 in_fasta = True
-                fasta_lines.append(line)
+                fasta_blocks.append([line])
                 continue
             if line.startswith("#"):
                 comments.append(line.rstrip("\n"))
                 continue
             cols = line.rstrip("\n\r").split("\t")
             if len(cols) < 9:
-                continue
+                # tabs replaced by spaces (copy/paste...): the 8 first columns contain no space
+                cols = line.strip().split(None, 8)
+                if len(cols) < 9:
+                    continue
             seqid, source, ftype, start, end, score, strand, phase, col9 = cols[:9]
             attrs = parse_attributes(col9)
             if ftype in ("region", "source"):
                 regions.setdefault(seqid, attrs)
                 continue
+            try:
+                start, start_partial = parse_coordinate(start)
+                end, end_partial = parse_coordinate(end)
+            except ValueError:
+                sys.stderr.write("WARNING: %s: line ignored, invalid coordinates: %s\n" % (path, line.strip()[:150]))
+                continue
             features.append({
-                "seqid": seqid, "type": ftype, "start": int(start), "end": int(end),
+                "seqid": seqid, "source": source, "type": ftype, "start": start, "end": end,
+                "start_partial": start_partial, "end_partial": end_partial,
                 "strand": strand, "phase": int(phase) if phase.isdigit() else 0, "attrs": attrs,
             })
-        read_fasta_lines(fasta_lines, seqs, descriptions)
+    for block in fasta_blocks:
+        block_seqs = OrderedDict()
+        read_fasta_lines(block, block_seqs, descriptions)
+        for seqid, seq in block_seqs.items():
+            if seqid in seqs and seqs[seqid].upper() != seq.upper():
+                sys.exit("ERROR: %s: sequence '%s' is present several times with different sequences "
+                         "(concatenated GFF files of different genomes?)" % (path, seqid))
+            seqs[seqid] = seq
     return features, seqs, descriptions, regions, comments
 
 
@@ -232,6 +266,7 @@ def main():
     parser.add_argument("-s", "--sample", required=True, help="sample name: LOCUS/ACCESSION of the first record")
     parser.add_argument("-n", "--name", default="", help="organism/strain name written in DEFINITION (default: description of the first FASTA sequence, else organism/strain attributes of the GFF region, else the sample name)")
     parser.add_argument("-f", "--fasta", default="", help="optional FASTA file, if the sequences are not embedded in the GFF")
+    parser.add_argument("--no-extra", action="store_true", help="do not write the complementary annotations (features other than CDS/tRNA/rRNA) as misc_feature")
     parser.add_argument("--table", type=int, default=11, help="default genetic code (default: 11, overridden by transl_table attributes)")
     args = parser.parse_args()
 
@@ -319,11 +354,34 @@ def main():
 
     records = OrderedDict((s, []) for s in seqs)  # seqid -> list of (start, order, text)
     used_ids = set()
-    n_cds = n_pseudo = n_internal_stop = 0
+    n_cds = n_pseudo = n_internal_stop = n_duplicated_cds = 0
     order = 0
+    seen_extra = set()
 
+    # the same CDS can be present in several concatenated GFF (same ID, or same coordinates):
+    # keep it once, completed with the COG/KEGG/product given by the other copies
+    unique_groups = OrderedDict()
     for (seqid, key), parts in cds_groups.items():
-        parts.sort(key=lambda x: x["start"])
+        seen_segments = set()
+        kept = []
+        for part in sorted(parts, key=lambda x: x["start"]):
+            if (part["start"], part["end"]) not in seen_segments:
+                seen_segments.add((part["start"], part["end"]))
+                kept.append(part)
+        signature = (seqid, kept[0]["strand"], tuple(sorted(seen_segments)))
+        if signature in unique_groups:
+            first = unique_groups[signature][0]["attrs"]
+            other = kept[0]["attrs"]
+            if not first.get("product") and other.get("product"):
+                first["product"] = other["product"]
+            extra_refs = [r for r in db_xrefs(other) if r not in db_xrefs(first)]
+            if extra_refs:
+                first["db_xref_merged"] = ",".join(extra_refs)
+            n_duplicated_cds += 1
+            continue
+        unique_groups[signature] = kept
+
+    for (seqid, strand_, segs_), parts in unique_groups.items():
         strand = parts[0]["strand"]
         segments = [(p["start"], p["end"]) for p in parts]
         main = parts[0]
@@ -350,7 +408,8 @@ def main():
             used_ids.add(protein_id)
             table = int(attrs["transl_table"]) if attrs.get("transl_table", "").isdigit() else args.table
             text.append(qualifier("transl_table", str(table), quoted=False))
-            for ref in db_xrefs(attrs):
+            refs = db_xrefs(attrs) + [r for r in attrs.get("db_xref_merged", "").split(",") if r]
+            for ref in OrderedDict.fromkeys(refs):
                 text.append(qualifier("db_xref", ref))
             text.append(qualifier("protein_id", protein_id))
             # nucleotide sequence of the CDS, in the coding direction, then codon_start (phase)
@@ -361,7 +420,8 @@ def main():
                 phase = max(parts, key=lambda x: x["end"])["phase"]
             else:
                 phase = parts[0]["phase"]
-            partial5 = phase > 0 or "start_range" in attrs or is_true(attrs.get("partial"))
+            five_prime = parts[0]["start_partial"] if strand != "-" else parts[-1]["end_partial"]
+            partial5 = phase > 0 or five_prime or "start_range" in attrs or is_true(attrs.get("partial"))
             prot, internal_stop = translate(nuc[phase:], table, complete_start=not partial5)
             if internal_stop:
                 n_internal_stop += 1
@@ -372,16 +432,8 @@ def main():
         order += 1
         records[seqid].append((segments[0][0], order, "".join(text), locus_tag, strand, (segments[0][0], segments[-1][1]), pseudo))
 
-    # gene features (one per locus_tag), written before their CDS
-    gene_text = {}
-    for seqid, feats in records.items():
-        for start, o, text, locus_tag, strand, span, pseudo in list(feats):
-            if locus_tag and (seqid, locus_tag) not in gene_text:
-                g = feature_line("gene", location_string([span], strand)) + qualifier("locus_tag", locus_tag)
-                if pseudo:
-                    g += qualifier("pseudo")
-                gene_text[(seqid, locus_tag)] = g
-                feats.append((start, o - 0.5, g, None, None, None, None))
+    # no "gene" features: not used downstream, and GetCogOfCluster.pl would give them the COG/KEGG
+    # of the previous CDS (its COG/KEGG memory is only reset on CDS lines)
 
     for f in rna_features:
         attrs = f["attrs"]
@@ -392,6 +444,46 @@ def main():
         text += qualifier("product", attrs.get("product") or attrs.get("Name") or f["type"])
         order += 1
         records[f["seqid"]].append((f["start"], order, text, None, None, None, None))
+
+    # complementary annotations (CRISPR, pseudogene candidates, AMR, BGC, mobile elements...):
+    # every feature that is not a CDS/RNA nor one of their parents/children. Written as
+    # misc_feature with a single /note, made neutral for the downstream scripts (no /locus_tag,
+    # /product, /protein_id, no "COG0000" nor "KEGG:K00000" that GetCogOfCluster.pl would
+    # assign to the previous gene).
+    n_extra = 0
+    if not args.no_extra:
+        coding = set()
+        for f in features:
+            if f["type"] in ("CDS", "tRNA", "rRNA", "tmRNA"):
+                coding.add(id(f))
+                for a in ancestors(f):
+                    coding.add(id(a))
+        for f in features:
+            if id(f) in coding or f["type"] in ("CDS", "tRNA", "rRNA", "tmRNA", "exon", "mRNA", "transcript"):
+                continue
+            if any(id(a) in coding for a in ancestors(f)):
+                continue
+            notes = []
+            for key, value in f["attrs"].items():
+                if key in ("ID", "Parent", "sequence", "translation", "Target") or not value:
+                    continue
+                if len(value) > 200:
+                    value = value[:200] + "..."
+                notes.append("%s: %s" % (key, value))
+            source = f.get("source", "")
+            note = "%s%s%s" % (f["type"], " [%s]" % source if source and source != "." else "", "; " + "; ".join(notes) if notes else "")
+            note = re.sub(r"COG(\d)", r"COG_\1", note)
+            note = re.sub(r"KEGG:", "KEGG ", note)
+            note = note.replace("=", ":")
+            signature = (f["seqid"], f["start"], f["end"], f["strand"], note)
+            if signature in seen_extra:
+                continue
+            seen_extra.add(signature)
+            strand = f["strand"] if f["strand"] in ("+", "-") else "+"
+            text = feature_line("misc_feature", location_string([(f["start"], f["end"])], strand)) + qualifier("note", note)
+            order += 1
+            records[f["seqid"]].append((f["start"], order, text, None, None, None, None))
+            n_extra += 1
 
     # ---- output ------------------------------------------------------------------------------
     used_names = set()
@@ -428,8 +520,9 @@ def main():
                 out.write(text)
             out.write(origin_block(seq))
 
-    sys.stderr.write("%s: %d sequences, %d CDS translated, %d pseudo CDS, %d CDS with internal stop codon(s), organism='%s'\n"
-                     % (args.gff, len(seqs), n_cds, n_pseudo, n_internal_stop, name))
+    sys.stderr.write("%s: %d sequences, %d CDS translated, %d pseudo CDS, %d CDS with internal stop codon(s), "
+                     "%d duplicated CDS ignored, %d complementary annotations (misc_feature), organism='%s'\n"
+                     % (args.gff, len(seqs), n_cds, n_pseudo, n_internal_stop, n_duplicated_cds, n_extra, name))
 
 
 if __name__ == "__main__":
