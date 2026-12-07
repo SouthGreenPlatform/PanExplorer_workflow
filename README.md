@@ -163,7 +163,7 @@ input_gffs:
     fasta: data/strainA.fasta   # optional
 ```
 
-Each GFF3 is converted into a genbank file (`Python/gff2genbank.py`: CDS translated with the genetic code 11 or the `transl_table` attribute, pseudogenes excluded, COG/KEGG identifiers of the attributes kept for the COG step), then all the following steps are identical to the genbank workflows. `ids` and `input_genbanks` can be used in the same config.yaml.
+Each GFF3 is converted into a genbank file (`Python/gff2genbank.py`: CDS translated with the genetic code 11 or the `transl_table` attribute, pseudogenes excluded, COG/KEGG identifiers of the attributes kept for the COG step), then all the following steps are identical to the genbank workflows. A GFF3 file can also be the concatenation of several GFF3 files ending with the `##FASTA` section (e.g. mettannotator outputs: main annotation, CRISPRCasFinder, pseudofinder...): CDS present in several parts are kept once, and the complementary annotations (CRISPR arrays, pseudogene candidates, etc.) are kept in the genbank file as `misc_feature` with a `/note`, without changing the proteins nor the COG/KEGG assignment. Partial coordinates (`<1`, `>360531`) are accepted. `ids` and `input_genbanks` can be used in the same config.yaml.
 
 Creating a pangenome using PanACoTA from GFF3 files
 
@@ -176,6 +176,20 @@ Creating a pangenome graph using PGGB from GFF3 files
 ```
 singularity exec panexplorer_workflow_v2.sif snakemake --cores 1 -s $PANEX_PATH/Snakemake_files/Snakefile_gff_pggb_heatmap_upset_COG
 ```
+
+**Presence/absence of other genomic elements in the pangenome graph (PGGB workflows of prokaryotes)**
+
+Besides the genes, the PGGB workflows of prokaryotes (`Snakefile_wget_pggb_heatmap_upset_COG`, `Snakefile_gff_pggb_heatmap_upset_COG`) build presence/absence matrices of other genomic elements (defense systems, prophages, TAL effectors...), with the same principle as the genes: the elements are projected on the paths of their genome in the graph (`Perl/CreateGenePathsFromGFA.pl`), and two elements of different genomes are grouped when they overlap on the graph segments over more than 20% of their length (`Perl/GeneratePAVfromBed.pl`).
+
+The elements are read in the genbank files: complementary annotations of the GFF3 files (kept as `misc_feature` by `Python/gff2genbank.py`, e.g. DefenseFinder outputs of mettannotator) or native genbank features. By default, two categories are computed from DefenseFinder annotations:
+- `defense_systems`: `/note="Antidefense system [DefenseFinder:3.0.0]; type: NADP; subtype: NARP2"` (named by subtype)
+- `defense_genes`: `/note="gene [DefenseFinder:3.0.0]; gene_name: narp2_nampt; hit_status: mandatory"` (named by gene_name)
+
+Other categories can be defined with the key `feature_pav` of config.yaml (see the commented example in config.yaml). Outputs, for each category, in `outputs/features/`:
+- `<category>_pav_matrix.tsv`: one line per group of elements, with its label(s), the number of genomes and elements, and the element identifiers in each genome
+- `<category>_pav_01matrix.tsv`: same matrix in 0/1
+- `<category>_counts.tsv`: number of elements of each label per genome (simple count, without the graph)
+- `<category>/<sample>.tsv`: coordinates and description of the elements of each genome
 
 **For eukaryotes**
 

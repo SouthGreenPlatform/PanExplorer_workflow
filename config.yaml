@@ -27,6 +27,30 @@ input_genbanks:
 #    gff: data/strainA.gff3
 #    name: "Xanthomonas oryzae pv. oryzae PXO83"
 
+# Presence/absence matrices of other genomic elements (defense systems, prophages, TAL effectors...)
+# by overlap in the pangenome graph, like the genes. Only applied by the PGGB workflows of
+# prokaryotes (Snakefile_wget_pggb_heatmap_upset_COG and Snakefile_gff_pggb_heatmap_upset_COG).
+# Default when this key is absent: the two DefenseFinder categories below. "feature_pav: {}" disables it.
+#   type / source: regular expressions on the type of the annotation and on the tool, as written in the
+#                  genbank /note: /note="Antidefense system [DefenseFinder:3.0.0]; type: NADP; subtype: NARP2"
+#   label: attribute naming the elements (subtype, gene_name...)
+#   attribute / value (optional): regular expression on the value of an attribute
+#   min_overlap (optional): % of the length of both elements that must overlap in the graph (default 20)
+#feature_pav:
+#  defense_systems:
+#    type: "[Dd]efense.system"
+#    source: DefenseFinder
+#    label: subtype
+#  defense_genes:
+#    type: "^gene$"
+#    source: DefenseFinder
+#    label: gene_name
+#  crispr:                     # native genbank features can also be used
+#    type: "^repeat_region$"
+#    attribute: rpt_family
+#    value: CRISPR
+#    label: rpt_family
+
 # Input genomes as fasta and annotation files in GFF format
 # Only applied when using Orthofinder or PGGB workflows, starting from fasta and GFF
 # To be used preferentially for eukaryotes
