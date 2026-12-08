@@ -11,9 +11,9 @@
 export PANEX_PATH=/usr/local/bin/PanExplorer_workflow;
 
 #if str($mode.mode) == "accessions":
-	    perl ${__tool_directory__}/generateConfig.pl 'None' '$input' config.yaml 'None';
+	    perl ${__tool_directory__}/generateConfig.pl 'None' '$input' config.yaml 'None' '$galaxy_params';
 #else if str($mode.mode) == "genbanks":
-	    perl ${__tool_directory__}/generateConfig.pl '$private_genomes' 'None' config.yaml 'None';
+	    perl ${__tool_directory__}/generateConfig.pl '$private_genomes' 'None' config.yaml 'None' '$galaxy_params';
 #else if str($mode.mode) == "fasta":
             perl ${__tool_directory__}/generateConfig.pl '$private_genomes' 'None' config.yaml '$private_genomes_fasta';
 #end if
@@ -23,6 +23,7 @@ touch $vcf;
 touch $vntr_matrix;
 touch $gfa_file;
 touch $coregenes_alignment;
+touch $feature_pav_json;
 
 cat config.yaml >>$logfile;
 
@@ -70,6 +71,12 @@ cat config.yaml >>$logfile;
 
 ]]></command>
 
+    <configfiles>
+        <!-- all the parameters of the tool as JSON: generateConfig.pl reads feature_categories
+             and writes the key feature_pav of config.yaml -->
+        <inputs name="galaxy_params"/>
+    </configfiles>
+
 
   <inputs>
 	  <conditional name="mode">
@@ -116,6 +123,10 @@ cat config.yaml >>$logfile;
 		<option value="clustering">Force gene clustering</option>
 	</param>
 	<param name="generate_core_genes_alignment" type="boolean" label="Generate an alignment of core-genes" help="This option is active for roary only" />
+	<param name="feature_categories" type="select" multiple="true" optional="true" display="checkboxes" label="Presence/absence of other genomic elements" help="PGGB on prokaryote genomes only (also in automatic mode when PGGB is chosen). Elements predicted by mettannotator (DefenseFinder...) and kept in the genbank annotations are grouped by overlap in the pangenome graph, like the genes. All the selected categories are gathered in a single JSON output, for the PanExplorer application. Uncheck all to disable.">
+		<option value="defense_systems" selected="true">Anti-phage defense systems (DefenseFinder, named by subtype)</option>
+		<option value="defense_genes" selected="true">Genes of the defense systems (DefenseFinder, named by gene name)</option>
+	</param>
  </inputs>
 
  <outputs>
@@ -144,6 +155,9 @@ cat config.yaml >>$logfile;
  </data>
  <data format="newick" name="route_tree" label="ANI-based NJ tree of genomes">
      <filter>mode['software'] == 'auto'</filter>
+ </data>
+ <data from_work_dir="outputs/features/features_pav.json" format="json" name="feature_pav_json" label="Presence/absence of genomic elements (defense systems...)">
+     <filter>mode['mode'] != 'fasta' and mode['software'] in ['pggb', 'auto'] and feature_categories</filter>
  </data>
  <data format="txt" name="logfile" label="Logfile"/>
  <data format="txt" name="roary_log" label="Roary Logfile"/>
@@ -200,6 +214,7 @@ Outputs
 	 * **ANI** Average Nucleotide Identity between genomes
 	 * **ANI heatmap** image as SVG
 	 * **VCF file** If a pan-genome graph software has been selected, it provides a VCF of variations among all samples.
+	 * **Presence/absence of genomic elements** PGGB on prokaryote genomes: one JSON file gathering, for each selected category of elements (DefenseFinder systems and genes predicted by mettannotator), the groups of elements overlapping in the pangenome graph, the number of elements of each label per genome and the coordinates of the elements. It is the file read by the PanExplorer application.
 
 
 

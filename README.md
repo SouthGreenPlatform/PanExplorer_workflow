@@ -181,15 +181,25 @@ singularity exec panexplorer_workflow_v2.sif snakemake --cores 1 -s $PANEX_PATH/
 
 Besides the genes, the PGGB workflows of prokaryotes (`Snakefile_wget_pggb_heatmap_upset_COG`, `Snakefile_gff_pggb_heatmap_upset_COG`) build presence/absence matrices of other genomic elements (defense systems, prophages, TAL effectors...), with the same principle as the genes: the elements are projected on the paths of their genome in the graph (`Perl/CreateGenePathsFromGFA.pl`), and two elements of different genomes are grouped when they overlap on the graph segments over more than 20% of their length (`Perl/GeneratePAVfromBed.pl`).
 
-The elements are read in the genbank files: complementary annotations of the GFF3 files (kept as `misc_feature` by `Python/gff2genbank.py`, e.g. DefenseFinder outputs of mettannotator) or native genbank features. By default, two categories are computed from DefenseFinder annotations:
-- `defense_systems`: `/note="Antidefense system [DefenseFinder:3.0.0]; type: NADP; subtype: NARP2"` (named by subtype)
-- `defense_genes`: `/note="gene [DefenseFinder:3.0.0]; gene_name: narp2_nampt; hit_status: mandatory"` (named by gene_name)
+The elements are those predicted by [mettannotator](https://github.com/EBI-Metagenomics/mettannotator), the annotation pipeline of prokaryotic genomes of EMBL-EBI. Besides the genes (Prokka or Bakta), mettannotator runs specialised tools on each genome (DefenseFinder for the anti-phage defense systems, CRISPRCasFinder for the CRISPR arrays, pseudofinder for the pseudogene candidates, and others) and writes their predictions as GFF3 features. When the mettannotator GFF3 files (concatenation of the GFF3 of each tool, with the `##FASTA` section) are given as input (`input_gffs`), `Python/gff2genbank.py` keeps these predictions in the genbank files as `misc_feature`, with a `/note` storing:
+- the type of the element (column 3 of the GFF3), e.g. `Defense system`, `Antidefense system`, `gene`;
+- the tool and its version in brackets (column 2 of the GFF3), e.g. `[DefenseFinder:3.0.0]`;
+- the attributes of the GFF3 line as `key: value`, e.g. `type: NADP; subtype: NARP2`.
+
+e.g. `/note="Antidefense system [DefenseFinder:3.0.0]; type: NADP; subtype: NARP2"`. These notes are then read to select the elements of each category. By default, two categories are computed from the DefenseFinder predictions:
+- `defense_systems`: the defense (and anti-defense) systems, named by subtype, e.g. `/note="Antidefense system [DefenseFinder:3.0.0]; type: NADP; subtype: NARP2"`
+- `defense_genes`: the genes of these systems, named by gene_name, e.g. `/note="gene [DefenseFinder:3.0.0]; gene_name: narp2_nampt; hit_status: mandatory"`
+
+Native genbank features (e.g. `repeat_region` with `/rpt_family="CRISPR"`) can also be selected.
 
 Other categories can be defined with the key `feature_pav` of config.yaml (see the commented example in config.yaml). Outputs, for each category, in `outputs/features/`:
 - `<category>_pav_matrix.tsv`: one line per group of elements, with its label(s), the number of genomes and elements, and the element identifiers in each genome
 - `<category>_pav_01matrix.tsv`: same matrix in 0/1
 - `<category>_counts.tsv`: number of elements of each label per genome (simple count, without the graph)
 - `<category>/<sample>.tsv`: coordinates and description of the elements of each genome
+- `features_pav.json`: all the categories gathered in a single file, the output read by the PanExplorer application (`Python/compile_feature_outputs.py`): genome order, parameters of each category, groups of elements with their identifiers in each genome, counts per label and genome, coordinates and description of the elements
+
+In the Galaxy tool (`PanExplorer.xml`), the user only checks the categories to compute (by default the two DefenseFinder categories; none checked disables the function). The selection rules (regular expressions on the type and the tool, attribute naming the elements) are predefined in `Perl/generateConfig.pl`, which writes them in the key `feature_pav` of config.yaml (5th argument: JSON of the parameters of the tool). Adding a category to the Galaxy tool = one entry in `%FEATURE_PRESETS` of `Perl/generateConfig.pl` + one option of the parameter `feature_categories` in `PanExplorer.xml`. `features_pav.json` is the Galaxy output.
 
 **For eukaryotes**
 
