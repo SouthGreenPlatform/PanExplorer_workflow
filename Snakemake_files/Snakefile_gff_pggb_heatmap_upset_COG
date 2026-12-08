@@ -108,7 +108,8 @@ FEATURE_CATEGORIES = config.get("feature_pav", {
     "defense_genes": {"type": "^gene$", "source": "DefenseFinder", "label": "gene_name"},
 }) or {}
 FEATURE_CATEGORY_REGEX = "|".join(re.escape(c) for c in FEATURE_CATEGORIES) if FEATURE_CATEGORIES else "^$"
-FEATURE_OUTPUTS = expand("outputs/features/{cat}_pav_matrix.tsv", cat=FEATURE_CATEGORIES)
+# all the categories gathered in a single JSON (output given to the PanExplorer application)
+FEATURE_OUTPUTS = ["outputs/features/features_pav.json"] if FEATURE_CATEGORIES else []
 
 
 rule final:
@@ -417,4 +418,18 @@ if FEATURE_CATEGORIES:
             """
             perl $PANEX_PATH/Perl/GeneratePAVfromBed.pl {input.strains} outputs/features/{wildcards.cat} {output.clusters} {params.min_overlap}
             python3 $PANEX_PATH/Python/annotate_feature_matrix.py --pav {output.clusters} --elements outputs/features/{wildcards.cat} --strains {input.strains} --out {output.pav} --binary {output.binary} --counts {output.counts}
+            """
+
+    rule compile_features:
+        input:
+            strains="outputs/genomes/strains.txt",
+            pavs=expand("outputs/features/{cat}_pav_matrix.tsv", cat=FEATURE_CATEGORIES),
+            counts=expand("outputs/features/{cat}_counts.tsv", cat=FEATURE_CATEGORIES),
+        output:
+            "outputs/features/features_pav.json"
+        params:
+            categories=shlex.quote(json.dumps(FEATURE_CATEGORIES))
+        shell:
+            """
+            python3 $PANEX_PATH/Python/compile_feature_outputs.py --categories {params.categories} --featdir outputs/features --strains {input.strains} --out {output}
             """
