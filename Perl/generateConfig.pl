@@ -100,6 +100,7 @@ if (defined($galaxy_params) && $galaxy_params ne "None" && $galaxy_params ne "")
 	$data{"feature_pav"} = $feature_pav if (defined($feature_pav));
 }
 
+$data{"pggb_partition"} = "True";
 DumpFile($out, \%data);
 
 
