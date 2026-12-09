@@ -39,33 +39,52 @@ elsif ($zip ne "None" && $zip_fasta ne "None"){
 	system("unzip genomes.zip");
 	unlink("fasta_genomes.zip");
 	unlink("genomes.zip");
-	open(LS,"ls *gff |");
-	while(my $line = <LS>){
-		chomp($line);
-		my $concat = "$zip.genomeszip/".$line;
-		if ($line =~/(.*)\.gff/){
-			my $name = $1;
-			if ($concat =~/\w+/){
-				$data{"input_genomes"}{"$name"}{"gff3"} = "$concat";
-				$data{"input_genomes"}{"$name"}{"name"} = "$name";
+	# FASTA and GFF files associated by their base name (genome1.fasta + genome1.gff...), searched
+	# in sub-directories too (zip of a folder). Accepted extensions: .fasta .fa .fna .fas (gzipped or
+	# not) and .gff .gff3 (gzipped or not). The workflows copy the FASTA as <name>.fasta.gz and
+	# gunzip it, and copy the GFF as is: plain FASTA files are gzipped and gzipped GFF are gunzipped.
+	my $workdir = "$zip.genomeszip";
+	my (%gff, %fasta);
+	foreach my $file (sort split(/\n/, `find . -type f -not -path '*/__MACOSX/*' -not -name '._*'`)){
+		$file =~s/^\.\///;
+		my $base = $file;
+		$base =~s/.*\///;
+		if ($base =~/^(.+)\.(gff3?)(\.gz)?$/i){
+			my ($name, $gz) = ($1, $3);
+			die "Several GFF files for the genome '$name': $gff{$name}, $file\n" if (exists($gff{$name}));
+			if ($gz){
+				my $plain = $file;
+				$plain =~s/\.gz$//i;
+				system("gunzip -c '$file' > '$plain'") == 0 or die "Cannot gunzip $file\n";
+				$file = $plain;
 			}
+			$gff{$name} = $file;
+		}
+		elsif ($base =~/^(.+)\.(fasta|fa|fna|fas)(\.gz)?$/i){
+			my $name = $1;
+			die "Several FASTA files for the genome '$name': $fasta{$name}, $file\n" if (exists($fasta{$name}));
+			if (!is_gzipped($file)){
+				system("gzip -f '$file'") == 0 or die "Cannot gzip $file\n";
+				$file .= ".gz";
+			}
+			$fasta{$name} = $file;
 		}
 	}
-	close(LS);
-
-	open(LS,"ls *fasta |");
-        while(my $line = <LS>){
-                chomp($line);
-                my $concat = "$zip.genomeszip/".$line;
-                if ($line =~/(.*)\.fasta/){
-                        my $name = $1;
-                        if ($concat =~/\w+/){
-				$data{"input_genomes"}{"$name"}{"fasta"} = "$concat";
-                        }
-                }
-        }
-        close(LS);
-
+	my @no_fasta = grep {!exists($fasta{$_})} sort keys(%gff);
+	my @no_gff = grep {!exists($gff{$_})} sort keys(%fasta);
+	if (@no_fasta || @no_gff || !%gff){
+		my $msg = "FASTA and GFF files must have the same base name (genome1.fasta + genome1.gff...)\n";
+		$msg .= "  GFF without FASTA: @no_fasta\n" if (@no_fasta);
+		$msg .= "  FASTA without GFF: @no_gff\n" if (@no_gff);
+		$msg .= "  No GFF file (.gff, .gff3) found in the zip\n" if (!%gff);
+		$msg .= "  Files of the zips: " . join(" ", map {s/^\.\///r} split(/\n/, `find . -type f`)) . "\n";
+		die $msg;
+	}
+	foreach my $name (sort keys(%gff)){
+		$data{"input_genomes"}{$name}{"gff3"} = "$workdir/$gff{$name}";
+		$data{"input_genomes"}{$name}{"fasta"} = "$workdir/$fasta{$name}";
+		$data{"input_genomes"}{$name}{"name"} = $name;
+	}
 }
 elsif ($zip ne "None"){
 	system("rm -rf $zip.genomeszip");
@@ -131,4 +150,14 @@ sub feature_pav_from_galaxy {
 		$categories{$name} = $FEATURE_PRESETS{$name};
 	}
 	return \%categories;
+}
+
+
+sub is_gzipped {
+	my ($file) = @_;
+	open(my $fh, '<:raw', $file) or die "Cannot open $file: $!\n";
+	my $magic = "";
+	read($fh, $magic, 2);
+	close($fh);
+	return $magic eq "\x1f\x8b";
 }
