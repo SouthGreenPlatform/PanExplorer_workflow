@@ -196,7 +196,8 @@ while(my $line =<F>){
         my $go = 0;
         my $start;
         my $end;
-        my $product;
+        my $product = "";
+        my $in_product = 0;
         my $complement = 0;
         my $end_gene = "no";
         my $protein = "";
@@ -213,9 +214,11 @@ while(my $line =<F>){
                 if (/^\s+ORGANISM\s+(.*)$/){
                 }
 		if (/^\s{5}\S/){
-			# new feature: reset identifiers
+			# new feature: reset identifiers and product (a CDS without /product must not get the previous one)
 			$current_locus_tag = "";
 			$current_protein_id = "";
+			$product = "";
+			$in_product = 0;
 		}
 		if (/\/protein_id=\"(.*)\"/){
 			$current_protein_id = $1;
@@ -271,8 +274,26 @@ while(my $line =<F>){
                                 $go = 0;
                         $end_gene = "no";
                 }
-                if (/\/product=\"(.*)\"/){
+                # /product may be written over several lines (NCBI GenBank files)
+                if ($in_product){
+                        my $cont = $_;
+                        $cont =~s/\n//g;$cont =~s/\r//g;
+                        $cont =~s/^\s+//;
+                        if ($cont =~/^(.*)\"\s*$/){
+                                $product .= " ".$1;
+                                $in_product = 0;
+                        }
+                        else{
+                                $product .= " ".$cont;
+                        }
+                }
+                elsif (/\/product=\"(.*)\"/){
                         $product = $1;
+                }
+                elsif (/\/product=\"(.*)$/){
+                        $product = $1;
+                        $product =~s/\r//g;
+                        $in_product = 1;
                 }
                 if (/^\s+CDS\s+(\d+)\.\.(\d+)\s*$/){
                         $start = $1;

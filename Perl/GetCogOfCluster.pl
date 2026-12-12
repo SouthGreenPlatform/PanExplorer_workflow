@@ -144,64 +144,101 @@ close(O);
 my %cog_of_genes;
 my %kegg_of_genes;
 my %product_of_genes;
+my %go_of_genes;
 if ($use_func_files > 0){
 	######################################
 	# for bacteria, use genbank files
 	######################################
+	# Qualifiers are read feature by feature, with their continuation lines, so that values
+	# written over several lines (long /product, /GO_process...) are not lost.
+	# Only CDS features are used (a gene feature or a misc_feature must not inherit the COG/KEGG
+	# of the previous CDS). Annotations are stored under both the locus_tag and the protein_id,
+	# the two identifiers that can be used in the PAV matrices.
+	#   COG  : any qualifier (Prokka/Bakta /db_xref="COG:COG0593", /note...)
+	#   KEGG : "KEGG:K00001"
+	#   GO   : NCBI /GO_function, /GO_process, /GO_component, or any qualifier (Bakta /db_xref="GO:...")
 	open(LS,"ls $prot_dir/*gb |");
 	while(my $gb_file = <LS>){
 		chomp($gb_file);
 		open(GB,$gb_file);
-		my $current_cog;
-		my $current_kegg;
-		my $current_gene;
+		my $feature_type = "";
+		my @qualifiers;
+		my $flush = sub {
+			if ($feature_type ne "CDS"){return;}
+			my (@ids,$product,%cogs,%keggs,%gos);
+			foreach my $q(@qualifiers){
+				my ($key,$value) = @$q;
+				if ($key eq "translation"){next;}
+				$value =~s/^\"//;
+				$value =~s/\"\s*$//;
+				if ($key eq "locus_tag" or $key eq "protein_id"){
+					my $id = $value;
+					$id =~s/://g;
+					if ($id ne ""){push(@ids,$id);}
+					next;
+				}
+				if ($key eq "product"){
+					if (!defined $product){$product = $value;}
+					next;
+				}
+				while ($value =~/(COG\d{4})/g){$cogs{$1} = 1;}
+				while ($value =~/KEGG:\s*(K\d{5})/g){$keggs{$1} = 1;}
+				while ($value =~/(GO:\d{7})/g){$gos{$1} = 1;}
+			}
+			foreach my $id(@ids){
+				foreach my $cog(keys(%cogs)){$cog_of_genes{$id}{$cog} = 1;}
+				foreach my $ko(keys(%keggs)){$kegg_of_genes{$id}{$ko} = 1;}
+				foreach my $go(keys(%gos)){$go_of_genes{$id}{$go} = 1;}
+				if (defined $product && $product ne "" && !$product_of_genes{$id}){
+					$product_of_genes{$id} = $product;
+				}
+			}
+		};
 		while(my $l=<GB>){
-			if ($l=~/(COG\d+)/){
-				$current_cog = $1;
-				if ($current_gene){
-					$cog_of_genes{$current_gene}{$current_cog} = 1;
-				}
+			$l =~s/\n//g;$l =~s/\r//g;
+			if ($l =~/^ORIGIN/ or $l =~/^\/\//){
+				$flush->();
+				$feature_type = "";
+				@qualifiers = ();
+				next;
 			}
-			if ($l =~/     CDS             /){
-				$current_cog = "";
-				$current_gene = "";
-				$current_kegg = "";
+			if ($l =~/^ {5}(\S+)\s+/){
+				# new feature
+				$flush->();
+				$feature_type = $1;
+				@qualifiers = ();
 			}
-			if ($l =~/\/protein_id=\"(.*)\"/){
-				$current_gene = $1;
-				$current_gene =~s/://g;
-				if ($current_cog){
-					$cog_of_genes{$current_gene}{$current_cog} = 1;
-				}
-				if ($current_kegg){
-                                        $kegg_of_genes{$current_gene}{$current_kegg} = 1;
-                                }
+			elsif ($feature_type ne "" && $l =~/^ {21}\/([^=\s]+)(?:=(.*))?$/){
+				# new qualifier
+				my ($key,$value) = ($1,$2);
+				$value = "" if !defined $value;
+				push(@qualifiers,[$key,$value]);
 			}
-			if ($l =~/KEGG:(K\d+)/){
-				$current_kegg = $1;
-				if ($current_gene){
-					$kegg_of_genes{$current_gene}{$current_kegg} = 1;
-				}
-			}
-			# anchored on "/locus_tag" so that /old_locus_tag does not override the current locus_tag
-			if ($l =~/\/locus_tag=\"(.*)\"/){
-                        	$current_gene = $1;
-				$current_gene =~s/://g;
-				if ($current_cog){
-					$cog_of_genes{$current_gene}{$current_cog} = 1;
-				}
-				if ($current_kegg){
-					$kegg_of_genes{$current_gene}{$current_kegg} = 1;
-				}
-        	        }
-			if ($l =~/product=\"(.*)\"/){
-				my $product = $1;
-				$product_of_genes{$current_gene} = $product;
+			elsif ($feature_type ne "" && @qualifiers && $l =~/^ {21}(.*)$/){
+				# continuation line of the current qualifier
+				my $cont = $1;
+				my $sep = ($qualifiers[-1][0] eq "translation") ? "" : " ";
+				$qualifiers[-1][1] .= $sep.$cont;
 			}
 		}
+		$flush->();
 		close(GB);
 	}
 	close(LS);
+	foreach my $q_gene(keys(%product_of_genes)){
+		my $product = $product_of_genes{$q_gene};
+		$product =~s/'//g;
+		$product_of_genes{$q_gene} = $product;
+	}
+	# function of the cluster (cog_of_clusters.txt.2), as for eukaryotes
+	foreach my $gene(keys(%cluster_of_gene)){
+		my $cluster = $cluster_of_gene{$gene};
+		my $product = $product_of_genes{$gene};
+		if (!$product){next;}
+		if (!$functions{$cluster} or ($functions{$cluster} =~/^hypothetical protein$/i && $product !~/^hypothetical protein$/i)){
+			$functions{$cluster} = $product;
+		}
+	}
 }
 
 else{
@@ -304,7 +341,10 @@ foreach my $gene(keys(%product_of_genes)){
 	my $cluster = $cluster_of_gene{$gene};
 	if (!defined $cluster){next;}
 	my $product = $product_of_genes{$gene};
-	$product_of_clusters{$cluster} = $product;
+	# prefer an informative product over "hypothetical protein"
+	if (!$product_of_clusters{$cluster} or ($product_of_clusters{$cluster} =~/^hypothetical protein$/i && $product !~/^hypothetical protein$/i)){
+		$product_of_clusters{$cluster} = $product;
+	}
 }
 open(FUNC,">$function_clusters");
 foreach my $cluster(sort {$a<=>$b} keys(%product_of_clusters)){
@@ -503,6 +543,27 @@ if (scalar keys(%cogs_of_cluster) < 1) {
 }
 
 
+# GO terms read in the GenBank files (bacteria) are added after the COG search, so that they never
+# prevent rpsblast from being launched when the GenBank files have no COG (NCBI RefSeq/GenBank).
+# Same format as the GO lines of the eukaryotic branch: cluster, GO id, no COG letter.
+if (scalar keys(%go_of_genes) > 0){
+	my %gos_of_cluster;
+	foreach my $gene(keys(%go_of_genes)){
+		my $cluster = $cluster_of_gene{$gene};
+		if (!defined $cluster){next;}
+		foreach my $go(keys(%{$go_of_genes{$gene}})){
+			$gos_of_cluster{$cluster}{$go} = 1;
+		}
+	}
+	open(GO_CLUST,">>$cog_clusters");
+	foreach my $cluster(sort {$a<=>$b} keys(%gos_of_cluster)){
+		foreach my $go(sort keys(%{$gos_of_cluster{$cluster}})){
+			print GO_CLUST "$cluster	$go	\n";
+		}
+	}
+	close(GO_CLUST);
+}
+
 open(COG,">$cog_outfile");
 my %cogs;
 open(C,$cog_clusters);
@@ -546,7 +607,7 @@ while(<C>){
         my $cog = $infos[1];
         my $cog_category = $infos[2];
         $cogs_of_clusters{$cluster}{$cog} = 1;
-        $cogcats_of_clusters{$cluster} = $cog_category;
+        if (defined $cog_category && $cog_category ne ""){$cogcats_of_clusters{$cluster} = $cog_category;}
 }
 close(C);
 
