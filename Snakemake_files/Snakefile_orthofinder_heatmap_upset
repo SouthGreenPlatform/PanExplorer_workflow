@@ -23,7 +23,8 @@ rule final:
   "outputs/heatmap.svg.gz",
   "outputs/cog_output.txt",
   "outputs/products_of_clusters.txt",
-  "outputs/rarefaction_curves.txt"
+  "outputs/rarefaction_curves.txt",
+  "outputs/fastani.out.matrix.complete"
 
 rule get_data:
     input:
@@ -139,3 +140,26 @@ rule micropan:
         pdf2svg {output.pdf} {output.svg}
         """
 
+rule mash:
+    # eukaryotes: Mash in place of FastANI, same outputs (read by the ANI outputs of the Galaxy wrapper)
+    # % identity = 100 x (1 - Mash distance), close to the ANI for genomes of the same species
+    input:
+        expand("outputs/genomes/{sample}.fasta", sample=SAMPLES)
+    output:
+        out="outputs/fastani.out",
+        matrix="outputs/fastani.out.matrix",
+        completematrix="outputs/fastani.out.matrix.complete",
+        pdf="outputs/fastani.out.pdf",
+        svg="outputs/fastani.out.svg"
+    shell:
+        """
+        rm -f outputs/mash_genomes.msh
+        mash sketch -s 10000 -o outputs/mash_genomes {input}
+        mash triangle outputs/mash_genomes.msh >{output.out}
+        # same layout as "fastANI --matrix" (number of genomes, then lower triangle): distance -> % identity
+        awk -F'\\t' -v OFS='\\t' 'NR==1 {{ print; next }} {{ for (i=2; i<=NF; i++) $i=100*(1-$i); print }}' {output.out} >{output.matrix}
+        for f in {input}; do printf '%s\\t%s\\n' $f $(basename $f .fasta); done >outputs/mash_genomes.txt
+        perl $PANEX_PATH/Perl/convertANI.pl {output.matrix} outputs/mash_genomes.txt >{output.completematrix}
+        Rscript $PANEX_PATH/R/heatmap_ani.R -f {output.completematrix} -o {output.pdf}
+        pdf2svg {output.pdf} {output.svg}
+        """
